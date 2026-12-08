@@ -91,6 +91,30 @@ def test_blender_exr_stills_match_png(tmp_path):
     assert db > 50, f"EXR vs PNG stills: {db:.1f} dB"
 
 
+@pytest.mark.skipif(not BLENDER, reason="Blender not found (set GCFRAMER_BLENDER)")
+def test_blender_3d_moves_match_true_renders(tmp_path):
+    """3D shots (a dolly preset and the camera's own animation): gcframer's last frame of each shot, reprojected
+    from the stills, must match Blender's true render from that camera."""
+    pytest.importorskip("OpenEXR")
+    import cv2
+    from gcframer import Renderer, Timeline, get_backend
+    parent = tmp_path / "addon"
+    parent.mkdir()
+    os.symlink(os.path.join(ROOT, "blender"), parent / "gcframer_addon")
+    p = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                        os.path.join(ROOT, "tests", "blender", "camera3d_check.py"), "--", str(parent), str(tmp_path)],
+                       capture_output=True, text=True, timeout=900)
+    assert p.returncode == 0 and "CAMERA3D CHECK OK" in p.stdout, p.stdout[-3000:] + p.stderr[-3000:]
+    tl = Timeline.load(str(tmp_path / "out" / "timeline.json"))
+    r = Renderer(tl, get_backend("cpu"))
+    for i, s in enumerate(tl.shots):
+        f0, f1 = tl.frames_of(i)
+        truth = cv2.imread(str(tmp_path / f"truth_{s.id}.png"))[..., ::-1]
+        moved, still = _psnr(r.frame(f1 - 1), truth), _psnr(r.frame(f0), truth)
+        print(f"{s.id}: {moved:.1f} dB (first frame {still:.1f} dB)")
+        assert moved > 30 and moved > still + 10, f"{s.id}: {moved:.1f} dB, first frame {still:.1f} dB"
+
+
 def test_addon_version_matches_package():
     tomllib = pytest.importorskip("tomllib")          # Python 3.11+
     import gcframer

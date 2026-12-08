@@ -22,7 +22,7 @@ import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty,
                        StringProperty)
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from . import vse
 
@@ -62,6 +62,20 @@ class GCF_ShotSettings(bpy.types.PropertyGroup):
                                    description="-1..1 of the room the zoom leaves (x: -1 = left edge, y: -1 = top)")
     pan_end: FloatVectorProperty(name="Pan End", size=2, default=(0.0, 0.0), min=-1.0, max=1.0)
     ease: FloatProperty(name="Ease", default=0.85, min=0.0, max=1.0, description="0 = constant speed, 1 = smooth start and stop")
+    move3d: EnumProperty(name="3D Move", default="OFF", items=[
+        ("OFF", "Off", "A 2D move of the still (zoom and pan)"),
+        ("ANIMATION", "Camera Animation", "The camera's own animation during the shot, with true parallax"),
+        ("DOLLY_IN", "Dolly In", "Move towards the subject"), ("DOLLY_OUT", "Dolly Out", "Move away from the subject"),
+        ("TRUCK_LEFT", "Truck Left", "Move sideways"), ("TRUCK_RIGHT", "Truck Right", "Move sideways"),
+        ("CRANE_UP", "Crane Up", "Move up"), ("CRANE_DOWN", "Crane Down", "Move down"),
+        ("ORBIT_LEFT", "Orbit Left", "Circle the subject"), ("ORBIT_RIGHT", "Orbit Right", "Circle the subject")],
+        description="Move the camera in 3D: the still is rendered with depth (EXR) and reprojected every frame, so "
+                    "near things move against far ones. Small moves only: what the still never saw can't appear")
+    distance: FloatProperty(name="Distance", default=8.0, min=0.0, soft_max=30.0, subtype="PERCENTAGE",
+                            description="How far the camera moves, as a share of the distance to the subject (the "
+                                        "surface at the centre of the picture)")
+    angle: FloatProperty(name="Angle", default=0.0698132, min=0.0, soft_max=0.35, subtype="ANGLE",
+                         description="How far the camera circles the subject")
     transition: FloatProperty(name="Crossfade", default=0.0, min=0.0, soft_max=3.0, unit="TIME_ABSOLUTE",
                               description="Crossfade from the previous shot, in seconds, centred on the cut")
     caption: StringProperty(name="Caption", default="", description="Text shown over the shot (\\n for a new line)")
@@ -127,6 +141,12 @@ class GCF_SceneSettings(bpy.types.PropertyGroup):
         ("EXR", "EXR", "Linear multilayer EXR with the depth pass; gcframer applies the scene's view transform "
                        "(baked into a view LUT when the timeline is written), so the view, look and exposure can "
                        "change without rendering the stills again. Needs gcframer[exr]")])
+    hide_overlays_in_plate: BoolProperty(
+        name="Real Background Behind Overlays", default=True,
+        description="3D shots: render the plate with the overlay layers' objects hidden from the camera (they still "
+                    "cast shadows and light), so the background behind them is real when they move against it")
+    max_overscan: FloatProperty(name="Max Overscan", default=1.6, min=1.0, soft_max=2.0,
+                                description="3D shots: largest still size (relative to the frame) a move may need")
     skip_existing: BoolProperty(name="Keep Existing Stills", default=False,
                                 description="Don't re-render stills that already exist (resume an interrupted run)")
     shot_index: IntProperty(default=0)
@@ -180,6 +200,11 @@ class Shot:
         s = marker.gcframer
         self.settings = s
         self.still_frame = min(start + s.still_offset, end - 1)
+        self.is3d = s.move3d != "OFF"
+        self.rig = None                 # 3D: computed by camera_rig()
+
+    def still_format(self, scene):
+        return "EXR" if self.is3d else scene.gcframer.still_format
 
 
 def collect_shots(scene):
@@ -303,6 +328,146 @@ def _grade(g):
     return {"saturation": g.saturation, "grain": g.grain, "grain_scale": g.grain_scale}
 
 
+# ------------------------------------------------------------------------------------------------ 3D moves
+
+def intrinsics(scene, cam, w, h):
+    """Focal lengths and principal point in pixels of cam's picture at w x h (y down, pixel centres at +0.5), by
+    Blender's viewplane rule: the sensor (and shift) spans the fit dimension, width unless the fit is vertical."""
+    c, r = cam.data, scene.render
+    if c.type != "PERSP":
+        raise RuntimeError(f"3D moves need a perspective camera ({cam.name} is {c.type.lower()})")
+    ycor = r.pixel_aspect_y / r.pixel_aspect_x
+    fit = c.sensor_fit
+    if fit == "AUTO":
+        fit = "HORIZONTAL" if r.pixel_aspect_x * w >= r.pixel_aspect_y * h else "VERTICAL"
+    sensor = c.sensor_height if c.sensor_fit == "VERTICAL" else c.sensor_width
+    viewfac = w if fit == "HORIZONTAL" else ycor * h                 # in x pixels
+    fx = c.lens / sensor * viewfac
+    return [fx, fx / ycor], [w / 2 - c.shift_x * viewfac, h / 2 + c.shift_y * viewfac / ycor]
+
+
+def _cam_entry(matrix, f, c, size=None):
+    d = {"matrix": [v for row in matrix for v in row], "focal": list(f), "center": list(c)}
+    if size is not None:
+        d["size"] = list(size)
+    return d
+
+
+def still_size(scene):
+    r = scene.render
+    return (r.resolution_x * r.resolution_percentage // 100, r.resolution_y * r.resolution_percentage // 100)
+
+
+def _subject(scene, cam):
+    """The point at the centre of the picture (a ray cast), or the camera's focus distance ahead."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    M = cam.matrix_world
+    o, d = M.translation, (M.to_3x3() @ Vector((0, 0, -1))).normalized()
+    hit, loc, *_ = scene.ray_cast(dg, o, d)
+    if hit:
+        return loc, (loc - o).length
+    dist = cam.data.dof.focus_distance if cam.data.dof.focus_distance > 0 else 10.0
+    return o + d * dist, dist
+
+
+def _preset_matrix(s, M0, pivot, dist, u):
+    """The camera of a preset move at u in -0.5..0.5 (the still is the middle of the move)."""
+    R = M0.to_3x3()
+    fwd, right = (R @ Vector((0, 0, -1))).normalized(), (R @ Vector((1, 0, 0))).normalized()
+    k = s.move3d
+    if k.startswith("ORBIT"):
+        a = s.angle * u * (1 if k == "ORBIT_LEFT" else -1)
+        return Matrix.Translation(pivot) @ Matrix.Rotation(a, 4, "Z") @ Matrix.Translation(-pivot) @ M0
+    step = {"DOLLY_IN": fwd, "DOLLY_OUT": -fwd, "TRUCK_LEFT": -right, "TRUCK_RIGHT": right,
+            "CRANE_UP": Vector((0, 0, 1)), "CRANE_DOWN": Vector((0, 0, -1))}[k] * (dist * s.distance / 100 * u)
+    M = M0.copy()
+    M.translation = M0.translation + step
+    return M
+
+
+def camera_rig(scene, sh, fps, report=print):
+    """A 3D shot's camera block: the reference camera (the still's, with overscan) and the camera at every frame.
+    Sets sh.rig = (overscan, lens, shift) for rendering the still. The scene must be at the shot's still frame."""
+    g, s, cam = scene.gcframer, sh.settings, sh.camera
+    W, H = g.width - g.width % 2, g.height - g.height % 2
+    sw, shh = still_size(scene)
+    if cam.data.dof.use_dof:
+        report(f"gcframer: shot {sh.id}: depth of field is on; it is baked into the still and will not move with "
+               "the camera (turn it off for 3D moves)")
+    if scene.render.use_motion_blur:
+        report(f"gcframer: shot {sh.id}: motion blur is on; turn it off for 3D stills")
+    M0 = cam.matrix_world.copy()
+    lens0 = cam.data.lens
+    n = sh.end - sh.start
+    frames = []
+    if s.move3d == "ANIMATION":
+        for k in range(n + 1):
+            scene.frame_set(min(sh.start + k, sh.end))
+            f, c = intrinsics(scene, cam, W, H)
+            frames.append((cam.matrix_world.copy(), f, c))
+        scene.frame_set(sh.still_frame)
+    else:
+        pivot, dist = _subject(scene, cam)
+        f, c = intrinsics(scene, cam, W, H)
+        for k in range(n + 1):
+            u = k / n
+            u = (1 - s.ease) * u + s.ease * u * u * (3 - 2 * u)
+            frames.append((_preset_matrix(s, M0, pivot, dist, u - 0.5), f, c))
+    # overscan: rays through the moving camera's frame border, hitting the scene, must land inside the still
+    dg = bpy.context.evaluated_depsgraph_get()
+    f0, c0 = intrinsics(scene, cam, sw, shh)
+    R0, t0 = M0.to_3x3(), M0.translation
+    need = 1.0
+    samples = frames[::max(1, len(frames) // 24)] + [frames[-1]]
+    border = [(x, y) for i in range(9) for (x, y) in ((i / 8 * W, 0), (i / 8 * W, H), (0, i / 8 * H), (W, i / 8 * H))]
+    for M, f, c in samples:
+        R, o = M.to_3x3(), M.translation
+        for x, y in border:
+            d = (R @ Vector(((x - c[0]) / f[0], -(y - c[1]) / f[1], -1.0))).normalized()
+            hit, loc, *_ = scene.ray_cast(dg, o, d)
+            p = R0.transposed() @ ((loc - t0) if hit else d)
+            if p.z >= -1e-6:
+                continue
+            u, v = c0[0] + f0[0] * p.x / -p.z, c0[1] - f0[1] * p.y / -p.z
+            need = max(need, abs(u - c0[0]) / (sw / 2 - 4), abs(v - c0[1]) / (shh / 2 - 4))
+    over = min(need * 1.03, g.max_overscan) if need > 1.0 else 1.0
+    if need * 1.03 > g.max_overscan:
+        report(f"gcframer: shot {sh.id}: the move needs a still {need:.2f}x the frame; capped at "
+               f"{g.max_overscan:.2f} (edges may show): make the move smaller or raise Max Overscan")
+    ow, oh = 2 * round(sw * over / 2), 2 * round(shh * over / 2)
+    k = ow / sw
+    sh.rig = (ow, oh, lens0 / k, cam.data.shift_x / k, cam.data.shift_y / k)
+    keep = cam.data.lens, cam.data.shift_x, cam.data.shift_y
+    try:
+        cam.data.lens, cam.data.shift_x, cam.data.shift_y = sh.rig[2:]
+        rf, rc = intrinsics(scene, cam, ow, oh)
+    finally:
+        cam.data.lens, cam.data.shift_x, cam.data.shift_y = keep
+    path = [[round(i / fps, 6), [v for row in M for v in row], list(f), list(c)] for i, (M, f, c) in enumerate(frames)]
+    return {"reference": _cam_entry(M0, rf, rc, (ow, oh)),
+            "path": [{"t": t, "matrix": m, "focal": f, "center": c} for t, m, f, c in path]}
+
+
+def overlay_objects(scene, roles):
+    """Objects that show (not held out) in any overlay view layer."""
+    out = set()
+
+    def walk(lc, vl, holdout):
+        if lc.exclude:
+            return
+        h = holdout or lc.holdout or lc.indirect_only
+        if not h:
+            for o in lc.collection.objects:
+                if o.visible_get(view_layer=vl) and not getattr(o, "is_holdout", False):
+                    out.add(o)
+        for ch in lc.children:
+            walk(ch, vl, h)
+    for vl, role in roles:
+        if role == "OVERLAY":
+            walk(vl.layer_collection, vl, False)
+    return out
+
+
 def build_timeline(scene, shots=None, report=print):
     """The gcframer timeline (a dict) for the scene, from its markers or its sequencer."""
     g = scene.gcframer
@@ -330,7 +495,11 @@ def build_timeline(scene, shots=None, report=print):
             s = sh.settings
             scene.camera = sh.camera
             scene.frame_set(sh.still_frame)
-            plate = {"type": "image", "name": "plate", "src": still_path(out, sh, roles[0][0], g.still_format)}
+            fmt = sh.still_format(scene)
+            plate = {"type": "image", "name": "plate", "src": still_path(out, sh, roles[0][0], fmt)}
+            rig = camera_rig(scene, sh, fps, report) if sh.is3d else None
+            if rig:
+                plate["depth"] = True
             layers, flicker = [plate], 0.0
             for o in effects:
                 pr = project(scene, sh.camera, o)
@@ -338,9 +507,12 @@ def build_timeline(scene, shots=None, report=print):
                     continue
                 (ax, ay), h = pr
                 e = o.gcframer
+                size = o.empty_display_size * o.matrix_world.to_scale().z
+                place = ({"point": list(o.matrix_world.translation), "height": size} if rig else
+                         {"anchor": [ax, ay], "height": h})
                 if e.fire and e.frames:
-                    sp = {"type": "sprite", "name": o.name, "frames": _frames_glob(e.frames), "anchor": [ax, ay],
-                          "pivot": list(e.pivot), "height": h, "color": list(e.color)}
+                    sp = {"type": "sprite", "name": o.name, "frames": _frames_glob(e.frames), **place,
+                          "pivot": list(e.pivot), "color": list(e.color)}
                     if e.mask:
                         sp["mask"] = os.path.abspath(bpy.path.abspath(e.mask))
                     if e.loop_start:
@@ -350,12 +522,13 @@ def build_timeline(scene, shots=None, report=print):
                     layers.append(sp)
                     flicker = max(flicker, e.flicker)
                 if e.embers:
-                    layers.append({"type": "particles", "name": o.name + " embers", "anchor": [ax, ay],
-                                   "scale": h * e.ember_size, "count": e.ember_count, "density": e.ember_density,
-                                   "color": list(e.ember_color), "seed": 5 + i})
+                    pp = {k: v for k, v in place.items() if k != "height"}
+                    layers.append({"type": "particles", "name": o.name + " embers", **pp,
+                                   "scale": place["height"] * e.ember_size, "count": e.ember_count,
+                                   "density": e.ember_density, "color": list(e.ember_color), "seed": 5 + i})
             if flicker > 0:
                 plate["flicker"] = {"depth": flicker, "waves": FLICKER_WAVES}
-            layers += [{"type": "image", "name": vl.name, "src": still_path(out, sh, vl, g.still_format)}
+            layers += [{"type": "image", "name": vl.name, "src": still_path(out, sh, vl, fmt), **({"depth": True} if rig else {})}
                        for vl, _ in roles[1:]]
             if s.caption.strip():
                 layers.append({"type": "text", "text": s.caption.replace("\\n", "\n"), "size": 0.045,
@@ -366,8 +539,11 @@ def build_timeline(scene, shots=None, report=print):
                 zoom, p0, p1 = (s.zoom_start, s.zoom_end), tuple(s.pan_start), tuple(s.pan_end)
             else:
                 zoom, p0, p1 = MOVES[s.move]
-            d = {"id": sh.id, "duration": (sh.end - sh.start) / fps,
-                 "move": {"zoom": list(zoom), "pan": [list(p0), list(p1)], "ease": s.ease}, "layers": layers}
+            d = {"id": sh.id, "duration": (sh.end - sh.start) / fps, "layers": layers}
+            if rig:
+                d["camera"] = rig
+            else:
+                d["move"] = {"zoom": list(zoom), "pan": [list(p0), list(p1)], "ease": s.ease}
             if i > 0 and s.transition > 0:
                 d["transition"] = s.transition
             tl_shots.append(d)
@@ -382,7 +558,7 @@ def build_timeline(scene, shots=None, report=print):
           "grade": _grade(g), "shots": tl_shots}
     if g.audio:
         tl["audio"] = os.path.abspath(bpy.path.abspath(g.audio))
-    if g.still_format == "EXR":
+    if g.still_format == "EXR" or any(sh.is3d for sh in shots):
         os.makedirs(out, exist_ok=True)
         tl["view_lut"] = bake_view_lut(scene, os.path.join(out, "view_lut.npz"), report)
     return tl
@@ -447,35 +623,56 @@ def render_stills(context, report=print):
     shots, roles = collect_shots(scene), layer_roles(scene)
     os.makedirs(os.path.join(out, "stills"), exist_ok=True)
     r, im = scene.render, scene.render.image_settings
-    exr = g.still_format == "EXR"
     keep = dict(camera=scene.camera, frame=scene.frame_current, film=r.film_transparent, path=r.filepath,
                 media=getattr(im, "media_type", None), fmt=im.file_format, mode=im.color_mode,
                 depth=im.color_depth, codec=im.exr_codec, use={vl.name: vl.use for vl in scene.view_layers},
                 z={vl.name: vl.use_pass_z for vl in scene.view_layers})
     jobs = [(sh, vl, role) for sh in shots for vl, role in roles
-            if not (g.skip_existing and os.path.exists(still_path(out, sh, vl, g.still_format)))]
+            if not (g.skip_existing and os.path.exists(still_path(out, sh, vl, sh.still_format(scene))))]
+    hide = overlay_objects(scene, roles) if g.hide_overlays_in_plate else set()
+    fps = _fps(scene)[0]
+    keep.update(res=(r.resolution_x, r.resolution_y, r.resolution_percentage))
     wm = context.window_manager
     wm.progress_begin(0, max(len(jobs), 1))
     try:
-        if exr:                       # linear, full float, lossless; Blender 5 picks multilayer by media type
-            if hasattr(im, "media_type"):
-                im.media_type = "MULTI_LAYER_IMAGE"
-            im.file_format, im.color_mode, im.color_depth, im.exr_codec = "OPEN_EXR_MULTILAYER", "RGBA", "32", "ZIP"
-        else:
-            if hasattr(im, "media_type"):
-                im.media_type = "IMAGE"
-            im.file_format, im.color_mode, im.color_depth = "PNG", "RGBA", "16"
         for k, (sh, vl, role) in enumerate(jobs):
+            fmt = sh.still_format(scene)
+            if fmt == "EXR":          # linear, full float, lossless; Blender 5 picks multilayer by media type
+                if hasattr(im, "media_type"):
+                    im.media_type = "MULTI_LAYER_IMAGE"
+                im.file_format, im.color_mode, im.color_depth, im.exr_codec = "OPEN_EXR_MULTILAYER", "RGBA", "32", "ZIP"
+            else:
+                if hasattr(im, "media_type"):
+                    im.media_type = "IMAGE"
+                im.file_format, im.color_mode, im.color_depth = "PNG", "RGBA", "16"
             scene.camera = sh.camera
             scene.frame_set(sh.still_frame)
             for v in scene.view_layers:
                 v.use = v == vl
-            if exr:
+            if fmt == "EXR":
                 vl.use_pass_z = True                          # depth, for 3D camera moves
             r.film_transparent = role == "OVERLAY"
-            r.filepath = still_path(out, sh, vl, g.still_format)
-            report(f"gcframer: still {k + 1}/{len(jobs)}: shot {sh.id}, layer {vl.name}, frame {sh.still_frame}")
-            bpy.ops.render.render(write_still=True)
+            r.filepath = still_path(out, sh, vl, fmt)
+            cd, hidden = sh.camera.data, []
+            lens = (cd.lens, cd.shift_x, cd.shift_y)
+            if sh.is3d:
+                if sh.rig is None:
+                    camera_rig(scene, sh, fps, report)
+                r.resolution_x, r.resolution_y, r.resolution_percentage = sh.rig[0], sh.rig[1], 100
+                cd.lens, cd.shift_x, cd.shift_y = sh.rig[2:]
+                if role == "PLATE":
+                    hidden = [o for o in hide if o.visible_camera]
+            report(f"gcframer: still {k + 1}/{len(jobs)}: shot {sh.id}, layer {vl.name}, frame {sh.still_frame}"
+                   + (f", 3D {sh.rig[0]}x{sh.rig[1]}" if sh.is3d else ""))
+            try:
+                for o in hidden:
+                    o.visible_camera = False
+                bpy.ops.render.render(write_still=True)
+            finally:
+                for o in hidden:
+                    o.visible_camera = True
+                cd.lens, cd.shift_x, cd.shift_y = lens
+                r.resolution_x, r.resolution_y, r.resolution_percentage = keep["res"]
             wm.progress_update(k + 1)
     finally:
         wm.progress_end()
@@ -782,8 +979,14 @@ class GCF_PT_shots(bpy.types.Panel):
         s = scene.timeline_markers[g.shot_index].gcframer
         lay.use_property_split = True
         lay.prop(s, "still_offset")
-        lay.prop(s, "move")
-        if s.move == "CUSTOM":
+        lay.prop(s, "move3d")
+        if s.move3d in ("DOLLY_IN", "DOLLY_OUT", "TRUCK_LEFT", "TRUCK_RIGHT", "CRANE_UP", "CRANE_DOWN"):
+            lay.prop(s, "distance")
+        elif s.move3d.startswith("ORBIT"):
+            lay.prop(s, "angle")
+        if s.move3d == "OFF":
+            lay.prop(s, "move")
+        if s.move3d == "OFF" and s.move == "CUSTOM":
             col = lay.column(align=True)
             col.prop(s, "zoom_start")
             col.prop(s, "zoom_end")
@@ -810,6 +1013,8 @@ class GCF_PT_layers(bpy.types.Panel):
             row.prop(vl.gcframer, "role", text="")
         lay.use_property_split = True
         lay.separator()
+        lay.prop(g, "hide_overlays_in_plate")
+        lay.prop(g, "max_overscan")
         lay.prop(g, "saturation")
         lay.prop(g, "grain")
         lay.prop(g, "grain_scale")
