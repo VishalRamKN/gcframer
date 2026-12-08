@@ -209,9 +209,11 @@ class CameraRig:
 # ---------------------------------------------------------------------------------------------------------- meshes
 @dataclass
 class Mesh:
-    """A depth layer's triangles: depth per still pixel (inf = sky), flags (h-1, w-1, 2) per triangle."""
+    """A depth layer's triangles: depth per still pixel (inf = sky), flags (h-1, w-1, 2) per triangle; opaque: the
+    still has no transparency (a plate: anything it leaves uncovered shows the shot's background)."""
     depth: np.ndarray
     flags: np.ndarray
+    opaque: bool = False
 
     @property
     def nbytes(self):
@@ -249,7 +251,7 @@ def mesh_from_depth(Z, alpha=None, cut: float = 0.03, fill=None, dilate: int = 2
             al = [alpha[:-1, :-1], alpha[:-1, 1:], alpha[1:, :-1], alpha[1:, 1:]]
             f[np.maximum.reduce([al[a], al[b], al[c]]) <= 1e-4] = NONE
         flags[..., k] = f
-    return Mesh(np.where(np.isnan(Z), np.inf, Z).astype(np.float32), flags)
+    return Mesh(np.where(np.isnan(Z), np.inf, Z).astype(np.float32), flags, opaque)
 
 
 def _dilate_depth(Z, alpha, n):

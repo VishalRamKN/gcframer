@@ -101,6 +101,14 @@ def _render(a, tl, be, r, ranges, audio, offset):
         r.close()
     el = time.time() - t0
     print(f"wrote {a.output}: {n} frames in {el:.1f} s ({n / el:.1f} fps)")
+    warn_gaps(r)
+
+
+def warn_gaps(r):
+    for sid, (gap, f0, f1) in r.gaps.items():
+        print(f"warning: shot {sid!r}: the 3D move goes past the edge of the still: up to {100 * gap:.1f}% of the "
+              f"frame uncovered (frames {f0}-{f1}); render the still with more overscan or make the move smaller",
+              flush=True)
 
 
 def cmd_sheet(a):

@@ -1,4 +1,4 @@
-[README](../README.md) · [Timeline](timeline.md) · [Audio](audio.md) · **Colour and EXR** · [Command line and Python](cli.md) · [Blender add-on](blender.md) · [How it works](how-it-works.md)
+[README](../README.md) · [Timeline](timeline.md) · [Audio](audio.md) · **Colour and EXR** · [3D camera moves](3d.md) · [Command line and Python](cli.md) · [Blender add-on](blender.md) · [How it works](how-it-works.md)
 
 # Colour and EXR
 

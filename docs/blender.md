@@ -1,4 +1,4 @@
-[README](../README.md) · [Timeline](timeline.md) · [Audio](audio.md) · [Colour and EXR](colour.md) · [Command line and Python](cli.md) · **Blender add-on** · [How it works](how-it-works.md)
+[README](../README.md) · [Timeline](timeline.md) · [Audio](audio.md) · [Colour and EXR](colour.md) · [3D camera moves](3d.md) · [Command line and Python](cli.md) · **Blender add-on** · [How it works](how-it-works.md)
 
 # Blender add-on
 
@@ -20,6 +20,7 @@ The add-on in [`blender/`](https://github.com/VishalRamKN/gcframer/tree/main/ble
 ## Source: Markers
 
 - **Shots are timeline markers.** A shot runs from its marker to the next one (the last to the scene's end frame) and is seen through the camera bound to its marker (Ctrl+B in the timeline), or the scene camera. Each marker carries its own camera move (push in, pull out, pan, rise, sink or custom zoom and pan), crossfade and caption, in the *Shots* list.
+- **3D moves.** A marker's *3D Move* (the camera's own animation, or a dolly, truck, crane or orbit preset) renders the shot as EXR stills with depth, with as much overscan as the move needs, and gcframer moves the camera through them with true parallax. See [3D camera moves](3d.md).
 - **View layers become layers.** The first enabled view layer is the plate. Any other is rendered with a transparent background and composited over the fire and embers: put the people in one, with the rest of the set as a holdout, and they stand in front of the fire. A view layer's role can be set in *Layers and Grade*.
 - **Empties place the effects.** Mark an empty as a fire and/or embers (Add > gcframer Fire, or Object Properties > gcframer Effect). The add-on projects it into every shot's still: the empty marks the base, its size sets the height, and it is skipped in shots where it is behind the camera. Fire also makes the plate's light flicker.
 
@@ -54,6 +55,6 @@ Not carried over, with a warning in the status bar and the console: rotation, cr
 gcframer composites finished 2D images. It doesn't replace Blender's compositor or a 3D camera move, so plan the split like this:
 
 - **Stills: PNG or EXR.** With *Still Format: PNG*, Blender bakes its view transform (Standard, AgX, Filmic, ...) into 16-bit PNGs. With *EXR*, the stills stay scene-linear (with the depth pass), and the add-on bakes the scene's view transform, look, exposure and gamma into a view LUT every time it writes the timeline: change the look or exposure in Blender and re-render the video in seconds, without rendering the stills again. EXR needs `pip install "gcframer[exr]"`. Either way gcframer outputs BT.709 video; see [Colour and EXR](colour.md).
-- **Camera moves are 2D.** A gcframer zoom or pan scales and crops a flat image. If foreground objects must shift in perspective against the background, render that move in Blender. For a cheaper approximation, render the depth planes as separate RGBA layers and give each its own `move`, so nearer layers travel further.
-- **No render passes.** gcframer doesn't read Z-depth, Mist, Cryptomatte or Light Groups (the add-on reads markers, cameras, view layers, empties and sequencer strips). Do pass-based work in Blender's compositor and export the result; use gcframer for what comes after: timing, camera moves on stills, fire, embers, text, grading and encoding.
+- **Camera moves: 2D or 3D.** A 2D move (zoom, pan) scales and crops a flat image. A *3D Move* reprojects stills with depth, so near objects shift against far ones, as long as the move is small enough not to reveal what the still never saw ([3D camera moves](3d.md)). For larger moves, render the shot in Blender.
+- **Render passes: depth only.** gcframer reads the Z pass for 3D moves, but not Mist, Cryptomatte or Light Groups. Do other pass-based work in Blender's compositor and export the result; use gcframer for what comes after: timing, camera moves on stills, fire, embers, text, grading and encoding.
 - **Where it pays off.** Blender's GPU compositor speeds up node trees, but its Video Sequence Editor and encoding are slow at stacking 2D layers over hundreds of shots. That stage is what gcframer is for.

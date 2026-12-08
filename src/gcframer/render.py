@@ -261,7 +261,22 @@ class Renderer:
         self._ember_seeds: dict = {}
         self._text_masks: dict = {}
         self._videos: dict = {}
+        self._gaps: list = []              # 3D plates: (shot id, frame, uncovered share), read lazily (no GPU sync)
         self.video_hwaccel = None          # e.g. "cuda": decode video with NVDEC inside ffmpeg
+
+    @property
+    def gaps(self) -> dict:
+        """3D shots whose plate left part of the frame uncovered: {shot id: [largest share, first, last frame]}."""
+        summary = getattr(self, "_gap_summary", {})
+        if self._gaps:
+            vals = [float(v) for _, _, v in self._gaps]
+            for (sid, g, _), gap in zip(self._gaps, vals):
+                if gap > 0.002:
+                    rec = summary.setdefault(sid, [0.0, g, g])
+                    rec[0], rec[1], rec[2] = max(rec[0], gap), min(rec[1], g), max(rec[2], g)
+            self._gaps = []
+        self._gap_summary = summary
+        return summary
 
     def close(self):
         """Stop any video decoders (they also stop when the renderer is garbage-collected)."""
@@ -378,7 +393,7 @@ class Renderer:
                 ref, cam = s.camera.reference_for(w, h), s.camera.path.at(lt)
                 plates[id(L)] = ("3d", mesh, ref, cam, h)
                 if op > 0:
-                    B = self._image3d(B, L, img, mesh, ref, cam, lt, t, op)
+                    B = self._image3d(B, L, img, mesh, ref, cam, lt, t, op, s, g)
             elif isinstance(L, ImageLayer):
                 path, img = self._source(L, lt)
                 h, w = img.shape[:2]
@@ -458,8 +473,12 @@ class Renderer:
         self.assets.put(key, mesh)
         return mesh
 
-    def _image3d(self, B, L: ImageLayer, img, mesh, ref, cam, lt, t, op):
+    def _image3d(self, B, L: ImageLayer, img, mesh, ref, cam, lt, t, op, s, g):
         mx, my, cov = self.be.reproject(mesh, ref, cam, (self.W, self.H))
+        if getattr(mesh, "host", mesh).opaque:            # a plate: what it leaves uncovered shows the background
+            self._gaps.append((s.id, g, 1.0 - cov.mean(dtype=self.xp.float32)))
+            if len(self._gaps) >= 4096:
+                self.gaps                                # fold into the summary now and then
         G = self.be.remap(img, mx, my, cov, L.interp)
         lift = (float(L.lift_k(lt)), tuple(np.float32(L.lift_tint(lt)))) if L.has_lift else None
         return self.be.over(B, G, lift, float(L.gain(lt)) * L.flicker.gain(t), op)

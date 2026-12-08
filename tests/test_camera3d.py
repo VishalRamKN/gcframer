@@ -285,3 +285,13 @@ def test_gpu_matches_reference(move):
         assert np.mean(dx < 1e-2) > 0.995                       # sample positions agree (other ties: < 0.5 %)
     e = (outs["cpu_img"] - outs["gpu_img"]) ** 2
     assert 10 * np.log10(1 / max(e.mean(), 1e-12)) > 45
+
+
+def test_uncovered_frame_is_reported(tmp_path):
+    d, _, _ = _scene(tmp_path, move_x=3.0)                  # far beyond the still's edge
+    r = Renderer(Timeline(d, str(tmp_path)), CPUBackend())
+    r.frame(0)
+    assert r.gaps == {}
+    r.frame(9)
+    gap, f0, f1 = r.gaps["a"]
+    assert 0.1 < gap < 0.5 and f0 == f1 == 9

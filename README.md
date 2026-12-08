@@ -11,7 +11,7 @@
 
 <sub>Made by [examples/paintings/showcase.py](https://github.com/VishalRamKN/gcframer/blob/main/examples/paintings/showcase.py): the build-up, then a replay of real per-frame timings from both backends. Painting: Aert van der Neer, *The Farrier* (1650s), The Metropolitan Museum of Art, [Open Access](https://www.metmuseum.org/about-the-met/policies-and-documents/open-access) (CC0).</sub>
 
-gcframer takes rendered or painted stills, image sequences or video clips, plus a timeline file (YAML or JSON), and produces a finished video. It handles camera moves (zoom, pan and offset), animated fire and smoke sprites, rising embers, light flicker, titles and captions, crossfades, wipes, colour washes, grading, film grain and a multi-track sound mix (music ducked under narration, sound effects, the clips' own sound). A [Blender add-on](https://github.com/VishalRamKN/gcframer/blob/main/docs/blender.md) turns a scene's shots, or the Video Sequence Editor's edit, into a gcframer timeline. The compositing runs in custom CUDA kernels through [CuPy](https://cupy.dev), and the video is encoded with NVENC. Without an NVIDIA GPU, it falls back to a numpy/OpenCV CPU path that gives the same picture.
+gcframer takes rendered or painted stills, image sequences or video clips, plus a timeline file (YAML or JSON), and produces a finished video. It handles camera moves (zoom, pan and offset, or [3D moves](https://github.com/VishalRamKN/gcframer/blob/main/docs/3d.md) through Blender stills with depth, with true parallax), animated fire and smoke sprites, rising embers, light flicker, titles and captions, crossfades, wipes, colour washes, grading, film grain and a multi-track sound mix (music ducked under narration, sound effects, the clips' own sound). A [Blender add-on](https://github.com/VishalRamKN/gcframer/blob/main/docs/blender.md) turns a scene's shots, or the Video Sequence Editor's edit, into a gcframer timeline. The compositing runs in custom CUDA kernels through [CuPy](https://cupy.dev), and the video is encoded with NVENC. Without an NVIDIA GPU, it falls back to a numpy/OpenCV CPU path that gives the same picture.
 
 It was built to composite a long-form narrated history series from Blender stills, where a CPU compositor took about an hour per episode.
 
@@ -89,6 +89,7 @@ shots:
 | | |
 |---|---|
 | [Colour and EXR](https://github.com/VishalRamKN/gcframer/blob/main/docs/colour.md) | Scene-linear EXR renders shown exactly as Blender shows them (view LUTs), exposure, creative `.cube` LUTs |
+| [3D camera moves](https://github.com/VishalRamKN/gcframer/blob/main/docs/3d.md) | Dolly, truck, crane and orbit through Blender stills with depth: true parallax at about 110 fps |
 | [Timeline format](https://github.com/VishalRamKN/gcframer/blob/main/docs/timeline.md) | Shots, layers (image, video, sprite, particles, text, group), camera moves, keyed values, grading |
 | [Audio](https://github.com/VishalRamKN/gcframer/blob/main/docs/audio.md) | Several tracks, music ducked under narration, shot sound effects, clips' own sound |
 | [Command line and Python](https://github.com/VishalRamKN/gcframer/blob/main/docs/cli.md) | `render`, `sheet`, `bench`, `check` and their options; the Python API |

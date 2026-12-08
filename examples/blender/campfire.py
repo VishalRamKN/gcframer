@@ -121,8 +121,8 @@ e.fire = e.embers = True
 e.frames, e.loop_start, e.loop_blend = FLAME, 24, 24
 e.color, e.glow, e.flicker = (1.95, 1.5, 1.2), 0.38, 0.18
 
-shots = [("wide", (0, -9.5, 2.0), (0, 0, 0.7), 28, "PUSH_IN", 0.0, "gcframer for Blender"),
-         ("close", (2.6, -2.4, 1.05), (0.1, 0.4, 0.6), 40, "PAN_RIGHT", 1.0, ""),
+shots = [("wide", (0, -9.5, 2.0), (0, 0, 0.7), 28, "DOLLY_IN", 0.0, "gcframer for Blender"),     # a 3D move
+         ("close", (2.6, -2.4, 1.05), (0.1, 0.4, 0.6), 40, "PAN_RIGHT", 1.0, ""),                # 2D moves
          ("across", (-3.4, 4.2, 1.2), (0.3, -0.4, 0.55), 35, "PULL_OUT", 1.0, "")]
 for k, (name, loc, target, lens, move, tr, caption) in enumerate(shots):
     cd = bpy.data.cameras.new(name)
@@ -133,7 +133,11 @@ for k, (name, loc, target, lens, move, tr, caption) in enumerate(shots):
     look(cam, target)
     m = sc.timeline_markers.new(name, frame=1 + 120 * k)
     m.camera = cam
-    m.gcframer.move, m.gcframer.transition, m.gcframer.caption = move, tr, caption
+    if move in ("PUSH_IN", "PULL_OUT", "PAN_RIGHT", "PAN_LEFT", "RISE", "SINK", "STATIC"):
+        m.gcframer.move = move
+    else:
+        m.gcframer.move3d, m.gcframer.distance = move, 12.0      # rendered as EXR with depth, reprojected
+    m.gcframer.transition, m.gcframer.caption = tr, caption
 sc.camera = bpy.data.objects["wide"]
 sc.frame_start, sc.frame_end = 1, 360
 sc.render.fps = 24

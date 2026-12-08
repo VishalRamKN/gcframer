@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+**Added**
+- 3D camera moves on stills with depth: a shot's `camera` block (the camera the stills were rendered from and a camera path) and `depth` on image layers reproject each still to the moving camera every frame, so near objects move against far ones with true parallax. A plate plus a foreground layer into 1080p renders at about 110 fps on an RTX 3050 Laptop GPU; the CPU backend runs the same algorithm. Matches Blender's renders of the moved camera to 37–39 dB on test scenes (a 2D move of the same still: 17–21 dB). See [docs/3d.md](docs/3d.md).
+- Sprites and particles take a world `point` (sizes then in world units); anchors on a depth layer follow it in 3D.
+- `gcframer render` warns when a 3D move goes past the edge of the still.
+- Blender add-on: *3D Move* on markers: the camera's own animation, or dolly, truck, crane and orbit presets centred on the still. 3D shots render EXR stills with depth and automatic overscan, and the plate with the foreground's objects hidden from the camera only (their shadows stay), so the background behind them is real. Fire and ember empties are exported as 3D points.
+
 ## 0.5.1
 
 No changes to rendering. Project and packaging only:
