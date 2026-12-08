@@ -292,6 +292,15 @@ def project_mesh(mesh: Mesh, ref: Camera, cam: Camera):
     return xy, np.where(sky, np.inf, z), front
 
 
+def rp_params(ref: Camera, cam: Camera) -> np.ndarray:
+    """The GPU vertex kernel's parameters: reference-to-target rotation (9) and translation (3), reference
+    fx fy cx cy, target fx fy cx cy."""
+    R0, t0 = ref.matrix[:3, :3], ref.matrix[:3, 3]
+    R1, t1 = cam.matrix[:3, :3], cam.matrix[:3, 3]
+    return np.concatenate([(R1.T @ R0).ravel(), R1.T @ (t0 - t1), [*ref.focal, *ref.center, *cam.focal, *cam.center]]
+                          ).astype(np.float32)
+
+
 def _bary(p, x, y, area):
     a, b, c = p[:, 0], p[:, 1], p[:, 2]
     w0 = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / area
@@ -317,9 +326,10 @@ def rasterize(mesh: Mesh, ref: Camera, cam: Camera, size, max_box: int = 8, fill
     fl = np.concatenate([mesh.flags[..., 0].ravel(), mesh.flags[..., 1].ravel()])
     keep = fl != NONE
     tri, fl = tri[keep], fl[keep]
+    ids = np.nonzero(keep)[0].astype(np.uint64)            # k * nq + q: the same ids (and tie-breaks) as the GPU
     xy, z, front = xy.reshape(-1, 2), z.ravel(), front.ravel()
     ok = front[tri].all(1)
-    tri, fl = tri[ok], fl[ok]
+    tri, fl, ids = tri[ok], fl[ok], ids[ok]
     p = xy[tri]
     e0, e1 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
     area = e0[:, 0] * e1[:, 1] - e0[:, 1] * e1[:, 0]
@@ -331,11 +341,10 @@ def rasterize(mesh: Mesh, ref: Camera, cam: Camera, size, max_box: int = 8, fill
     hi = np.minimum(hi_f, [W - 1, H - 1]).astype(np.int64)
     span = hi - lo + 1
     keep &= (span > 0).all(1)
-    tri, is_fill, p, area, lo, span = tri[keep], is_fill[keep], p[keep], area[keep], lo[keep], span[keep]
+    tri, is_fill, p, area, lo, span, ids = (a[keep] for a in (tri, is_fill, p, area, lo, span, ids))
     zt = z[tri]
     sky = np.isinf(zt).all(1)
     flat = np.where(is_fill, np.max(zt, 1) * fill_push, 0.0)
-    tid = np.arange(len(tri), dtype=np.uint64)
     EMPTY = np.uint64(0xFFFFFFFFFFFFFFFF)
     buf = np.full(W * H, EMPTY)
     cnt = span[:, 0] * span[:, 1]
@@ -355,7 +364,7 @@ def rasterize(mesh: Mesh, ref: Camera, cam: Camera, size, max_box: int = 8, fill
             inv = (bc / zt[k]).sum(1)                          # perspective-correct depth: 1 / sum(b / z)
             dep = np.where(inv > 0, 1.0 / inv, np.inf)
         dep = np.where(is_fill[k], flat[k], np.where(sky[k], SKY_KEY, dep)).astype(np.float32)
-        key = (dep.view(np.uint32).astype(np.uint64) << np.uint64(32)) | tid[k]
+        key = (dep.view(np.uint32).astype(np.uint64) << np.uint64(32)) | ids[k]
         np.minimum.at(buf, py * W + px, key)
         s = e
     covered = buf != EMPTY
@@ -363,7 +372,7 @@ def rasterize(mesh: Mesh, ref: Camera, cam: Camera, size, max_box: int = 8, fill
     map_x = np.zeros(W * H, np.float32)
     map_y = np.zeros(W * H, np.float32)
     if len(pix):
-        k = (buf[pix] & np.uint64(0xFFFFFFFF)).astype(np.int64)
+        k = np.searchsorted(ids, buf[pix] & np.uint64(0xFFFFFFFF))     # id -> row (ids are sorted)
         bc = _bary(p[k], pix % W + 0.5, pix // W + 0.5, area[k])
         zk = zt[k]
         persp = np.isfinite(zk).all(1) & ~is_fill[k]       # fill triangles (no true surface) and sky: screen-linear

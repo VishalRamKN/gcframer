@@ -218,3 +218,70 @@ def test_3d_needs_a_camera(tmp_path):
     d["shots"][0]["layers"][0]["depth"] = True
     with pytest.raises(ValueError, match="EXR"):
         Timeline(d, str(tmp_path))
+
+
+def _gpu():
+    try:
+        from gcframer.backends import get_backend
+        be = get_backend("gpu")
+        return be if be.name == "gpu" else None
+    except Exception:
+        return None
+
+
+GPU = _gpu()
+needs_gpu = pytest.mark.skipif(GPU is None, reason="no CUDA GPU / CuPy")
+
+
+def _layered_scene(w=320, h=192):
+    """An opaque plate (wall, floor, far box, sky) and a foreground layer with a soft-edged ball."""
+    rng = np.random.default_rng(5)
+    tex = cv2.resize(rng.uniform(0, 1, (h // 6, w // 6, 4)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+    tex[..., 3] = 1
+    v, u = np.mgrid[0:h, 0:w] + 0.5
+    Z = np.where(v < h * 0.55, 12.0, 1.6 * F * 2 / np.maximum(v - h * 0.5, 1))      # wall, then a floor
+    Z[: h // 8] = 1e10                                                               # sky
+    Z[h // 3:h // 2, w // 6:w // 3] = 7.0                                            # a far box
+    r = np.hypot(u - w * 0.6, v - h * 0.5)
+    a = np.clip((h * 0.2 - r) / 1.5, 0, 1).astype(np.float32)                        # ball, anti-aliased
+    fg = tex.copy()
+    fg[..., :3] = np.clip(fg[..., :3] * 0.5 + 0.4, 0, 1)
+    fg[..., 3] = a
+    Zf = np.where(a > 0.99, 3.0 + 0.002 * r, 1e10)
+    Zf[(a > 0) & (a <= 0.99)] = 1e10                                                 # edge pixels: wrong depth
+    return tex, Z.astype(np.float32), fg, Zf.astype(np.float32)
+
+
+@needs_gpu
+@pytest.mark.parametrize("move", ["truck", "orbit", "dolly_zoom", "crane"])
+def test_gpu_matches_reference(move):
+    from gcframer.backends import CPUBackend
+    w, h = 320, 192
+    plate, Zp, fg, Zf = _layered_scene(w, h)
+    ref = cam(f=F * 2, size=(w, h))
+    tgt = {"truck": cam((0.25, 0, 0), f=F * 1.6, size=(256, 144)),
+           "orbit": cam((0.3, 0.05, 0.1), yaw=2.0, f=F * 1.6, size=(256, 144)),
+           "dolly_zoom": cam((0, 0, 0.4), f=F * 1.8, size=(256, 144)),
+           "crane": cam((0, 0.3, 0), pitch=-1.5, f=F * 1.6, size=(256, 144))}[move]
+    cpu = CPUBackend()
+    outs = {}
+    for be in (cpu, GPU):
+        B = be.asarray(np.zeros((144, 256, 3), np.float32))
+        for img, Z in ((plate, Zp), (fg, Zf)):
+            mesh = mesh_from_depth(Z, img[..., 3])
+            m = be.mesh(mesh)
+            mx, my, cov = be.reproject(m, ref, tgt, (256, 144))
+            src = be.image((img * 65535).round().astype(np.uint16), premultiply=True)
+            G = be.remap(src, mx, my, cov if be is cpu else cov, "cubic")
+            B = be.over(B, G, None, 1.0, 1.0)
+            if be is not cpu:
+                mx, my, cov = (GPU.cp.asnumpy(a) for a in (mx, my, cov))
+            outs.setdefault(be.name, []).append((mx, my, cov.astype(bool)))
+        outs[be.name + "_img"] = np.asarray(be.to_host(B))
+    for (mxc, myc, cc), (mxg, myg, cg) in zip(outs["cpu"], outs["gpu"]):
+        assert (cc != cg).mean() < 2e-3                         # coverage: same pixels, up to float32 edge ties
+        both = cc & cg
+        dx = np.hypot(mxc - mxg, myc - myg)[both]
+        assert np.mean(dx < 1e-2) > 0.995                       # sample positions agree (other ties: < 0.5 %)
+    e = (outs["cpu_img"] - outs["gpu_img"]) ** 2
+    assert 10 * np.log10(1 / max(e.mean(), 1e-12)) > 45

@@ -426,6 +426,7 @@ class Renderer:
                 return Mp[0, 0] * ax * w + Mp[0, 2], Mp[1, 1] * ay * h + Mp[1, 2], h * Mp[0, 0]
             from .camera3d import anchor_point
             _, mesh, ref, cam, h = plate
+            mesh = getattr(mesh, "host", mesh)
             hit = anchor_point(mesh, ref, ax * mesh.depth.shape[1], ay * mesh.depth.shape[0])
             if hit is None:
                 return None
@@ -453,13 +454,12 @@ class Renderer:
         if img.shape[2] == 4:
             a = self.be.to_host(self._as_float(img)[..., 3])
             alpha = np.asarray(a, np.float32)
-        mesh = mesh_from_depth(Z, alpha, L.cut, L.fill)
+        mesh = self.be.mesh(mesh_from_depth(Z, alpha, L.cut, L.fill))
         self.assets.put(key, mesh)
         return mesh
 
     def _image3d(self, B, L: ImageLayer, img, mesh, ref, cam, lt, t, op):
-        from .camera3d import rasterize
-        mx, my, cov = rasterize(mesh, ref, cam, (self.W, self.H))
+        mx, my, cov = self.be.reproject(mesh, ref, cam, (self.W, self.H))
         G = self.be.remap(img, mx, my, cov, L.interp)
         lift = (float(L.lift_k(lt)), tuple(np.float32(L.lift_tint(lt)))) if L.has_lift else None
         return self.be.over(B, G, lift, float(L.gain(lt)) * L.flicker.gain(t), op)
