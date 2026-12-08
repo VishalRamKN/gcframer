@@ -199,6 +199,22 @@ class ImageLayer(Layer):
             raise ValueError(f"layer {self.name or src!r}: exposure and layer are for EXR images")
         if self.video and self.lut:
             raise ValueError(f"layer {self.name or src!r}: lut is not supported on video layers")
+        dp = d.get("depth", False)              # 3D: true (the EXR's own Z pass) or a depth file (.exr Z, .npy)
+        if dp is True:
+            if not self.is_exr:
+                raise ValueError(f"layer {self.name or src!r}: depth: true reads the Z pass of an EXR; give a depth "
+                                 "file (.exr or .npy) for other images")
+            self.depth = True
+        elif dp:
+            self.depth = os.path.join(base, dp)
+            if self.sequence:
+                raise ValueError(f"layer {self.name or src!r}: an image sequence takes depth: true (per-frame EXR Z)")
+        else:
+            self.depth = None
+        if self.depth is not None and self.video:
+            raise ValueError(f"layer {self.name or src!r}: depth is not supported on video layers")
+        self.cut = float(d.get("cut", 0.03))           # relative depth jump that tears the mesh (a silhouette)
+        self.fill = d.get("fill")                      # stretch over gaps (default: opaque layers)
         a = d.get("audio", False)               # a video's own sound: true, a volume, or a track dict without src
         if a is not False and a is not None:
             if not self.video:
@@ -246,8 +262,9 @@ class SpriteLayer(Layer):
             raise ValueError("sprite loop_start is past the last frame")
         self.mask = os.path.join(base, d["mask"]) if d.get("mask") else None
         self.anchor = _anim(d, "anchor", [0.5, 0.5])   # on the plate
+        self.point = _anim(d, "point", None) if d.get("point") is not None else None   # 3D: world position
         self.pivot = tuple(map(float, d.get("pivot", [0.5, 1.0])))  # point of the sprite placed on the anchor
-        self.height = _anim(d, "height", 0.3)          # sprite height / plate height
+        self.height = _anim(d, "height", 0.3)          # sprite height / plate height (with point: world units)
         self.gamma = float(d.get("gamma", 1.0))
         self.color = _anim(d, "color", [1.0, 1.0, 1.0])
         self.clip = float(d.get("clip", 1.0))
@@ -267,7 +284,8 @@ class ParticlesLayer(Layer):
         self.seed = int(d.get("seed", 5))
         self.density = _anim(d, "density", 1.0)        # fraction of count alive
         self.anchor = _anim(d, "anchor", [0.5, 0.5])
-        self.scale = _anim(d, "scale", 0.2)            # emitter size / plate height
+        self.point = _anim(d, "point", None) if d.get("point") is not None else None   # 3D: world position
+        self.scale = _anim(d, "scale", 0.2)            # emitter size / plate height (with point: world units)
         self.speed = tuple(map(float, d.get("speed", [0.16, 0.2])))   # lifetimes per second: base, random extra
         self.rise = float(d.get("rise", 2.0))          # travel, in emitter sizes
         self.spread = float(d.get("spread", 0.55))
@@ -383,7 +401,7 @@ class Grade:
 
 
 class Shot:
-    def __init__(self, d: dict, base: str, start: float, fps: int, grade: Grade):
+    def __init__(self, d: dict, base: str, start: float, fps: int, grade: Grade, size=(1920, 1080)):
         self.id = str(d.get("id", ""))
         self.start = float(d.get("start", start))
         if "end" in d:
@@ -405,6 +423,24 @@ class Shot:
         w = d.get("wash")
         self.wash = None if not w else (np.asarray(w.get("color", [1, 1, 1]), np.float32), Anim(w["amount"]))
         self.grade = Grade.parse(d.get("grade"), grade)
+        cam = d.get("camera")
+        if cam is not None:
+            from .camera3d import CameraRig
+            try:
+                self.camera = CameraRig(cam, size)
+            except ValueError as e:
+                raise ValueError(f"shot {self.id!r}: {e}") from e
+        else:
+            self.camera = None
+
+        def walk(layers):
+            for L in layers:
+                if isinstance(L, GroupLayer):
+                    walk(L.layers)
+                elif self.camera is None and (getattr(L, "depth", None) is not None or getattr(L, "point", None) is not None):
+                    raise ValueError(f"shot {self.id!r}: layer {L.name or L.type!r} is 3D (depth or point) but the "
+                                     "shot has no camera")
+        walk(self.layers)
 
     @property
     def duration(self):
@@ -422,7 +458,7 @@ class Timeline:
         self.shots: list[Shot] = []
         t = 0.0
         for sd in d["shots"]:
-            s = Shot(sd, base, t, self.fps, grade)
+            s = Shot(sd, base, t, self.fps, grade, (self.width, self.height))
             self.shots.append(s)
             t = s.end
         for a, b in zip(self.shots, self.shots[1:]):

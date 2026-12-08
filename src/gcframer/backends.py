@@ -55,6 +55,15 @@ class CPUBackend:
                              flags=CV_INTERP[interp] | cv2.WARP_INVERSE_MAP, borderMode=CV_BORDER[border])
         return out[..., None] if out.ndim == 2 else out
 
+    def remap(self, src, map_x, map_y, covered, interp="lanczos"):
+        """Premultiplied RGBA out(x, y) = src(map_x, map_y) (pixel centres at +0.5) where covered, else transparent."""
+        if src.shape[2] == 3:
+            src = np.concatenate([src, np.ones(src.shape[:2] + (1,), np.float32)], axis=2)
+        out = cv2.remap(src, map_x - np.float32(0.5), map_y - np.float32(0.5), CV_INTERP[interp],
+                        borderMode=cv2.BORDER_REPLICATE)
+        out[~covered] = 0
+        return out
+
     def resize_linear(self, img, size):
         out = cv2.resize(img, size, interpolation=cv2.INTER_LINEAR)
         return out[..., None] if out.ndim == 2 else out
@@ -473,6 +482,14 @@ class GPUBackend:
             w = self._gw[sigma] = self.cp.asarray(gaussian_weights(sigma))
         out = self.ndi.correlate1d(img, w, axis=0, mode="mirror")      # mirror = OpenCV BORDER_REFLECT_101
         return self.ndi.correlate1d(out, w, axis=1, mode="mirror")
+
+    def remap(self, src, map_x, map_y, covered, interp="lanczos"):
+        """Host fallback until the CUDA reprojection kernels land: sample on the CPU, upload the result."""
+        a = self.cp.asnumpy(src.a if hasattr(src, "a") else src)
+        f = to_float(a)
+        if getattr(src, "premul", False):
+            f[..., :3] *= f[..., 3:4]
+        return self.cp.asarray(CPUBackend.remap(None, f, map_x, map_y, covered, interp))
 
     def _launch(self, fn, n, args):
         fn(((n + 255) // 256,), (256,), args)
