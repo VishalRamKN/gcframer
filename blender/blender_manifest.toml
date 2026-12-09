@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "gcframer"
-version = "0.6.0"
+version = "0.6.1"
 name = "gcframer"
 tagline = "Turn shot stills into video: camera moves, fire, GPU grading"
 maintainer = "Vishal Ram K N"

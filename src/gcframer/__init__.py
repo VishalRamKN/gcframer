@@ -6,7 +6,7 @@
     frame = r.frame(0)          # (H, W, 3) uint8 RGB numpy array (a copy you can keep)
     gpu = r.frame_gpu(0)        # float32 0..1, still in GPU memory on the GPU backend
 """
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 from .backends import CPUBackend, get_backend  # noqa: E402
 from .render import Renderer  # noqa: E402
