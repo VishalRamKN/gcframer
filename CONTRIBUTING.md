@@ -29,7 +29,7 @@ You need `ffmpeg` 5.1 or newer on the PATH. The `gcframer lut` tests also need `
 ## Tests
 
 - **CPU and GPU give the same picture.** The CPU backend (numpy and OpenCV) is the reference. Every GPU kernel has a test that compares it with the CPU path. A change to how a frame looks needs the change on both backends and a test.
-- **The GPU tests are skipped in CI**, because GitHub's runners have no NVIDIA GPU. If your change touches `backends.py`, `encode.py` or anything else on the GPU path, run `pytest -q` on a machine with CUDA and say so in the pull request. If you have no GPU, say that too, and a maintainer will run them.
+- **The GPU tests are skipped in CI**, because GitHub's runners have no NVIDIA GPU. If your change touches the CUDA kernels (`src/gcframer/kernels/*.cu`), `backends.py`, `encode.py` or anything else on the GPU path, run `pytest -q` on a machine with CUDA and say so in the pull request. If you have no GPU, say that too, and a maintainer will run them.
 - **The Blender add-on** is tested inside Blender: `GCFRAMER_BLENDER=/path/to/blender pytest -q tests/test_blender_addon.py`. CI runs it on Blender 4.2, 4.5 and 5.3.
 - Speed claims in the README are measured with `gcframer bench`. If a change makes something faster or slower, include the numbers, the GPU and the CPU.
 
