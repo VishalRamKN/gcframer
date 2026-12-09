@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0
 
 **Added**
 - 3D camera moves on stills with depth: a shot's `camera` block (the camera the stills were rendered from and a camera path) and `depth` on image layers reproject each still to the moving camera every frame, so near objects move against far ones with true parallax. A plate plus a foreground layer into 1080p renders at about 110 fps on an RTX 3050 Laptop GPU; the CPU backend runs the same algorithm. Matches Blender's renders of the moved camera to 37–39 dB on test scenes (a 2D move of the same still: 17–21 dB). See [docs/3d.md](docs/3d.md).
