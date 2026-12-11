@@ -115,6 +115,17 @@ def test_blender_3d_moves_match_true_renders(tmp_path):
         assert moved > 30 and moved > still + 10, f"{s.id}: {moved:.1f} dB, first frame {still:.1f} dB"
 
 
+@pytest.mark.skipif(not BLENDER, reason="Blender not found (set GCFRAMER_BLENDER)")
+def test_blender_3d_still_depth_of_field(tmp_path):
+    parent = tmp_path / "addon"
+    parent.mkdir()
+    os.symlink(os.path.join(ROOT, "blender"), parent / "gcframer_addon")
+    p = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                        os.path.join(ROOT, "tests", "blender", "dof_check.py"), "--", str(parent), str(tmp_path)],
+                       capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0 and "DOF CHECK OK" in p.stdout, p.stdout[-3000:] + p.stderr[-3000:]
+
+
 def test_addon_version_matches_package():
     tomllib = pytest.importorskip("tomllib")          # Python 3.11+
     import gcframer

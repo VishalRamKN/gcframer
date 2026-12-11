@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Blender add-on: 3D stills temporarily disable camera depth of field by default, with a per-shot opt-out.
 - Sprite layers now accept a folder of PNG frames and report when no files match.
 
 ## 0.6.1

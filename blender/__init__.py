@@ -71,6 +71,9 @@ class GCF_ShotSettings(bpy.types.PropertyGroup):
         ("ORBIT_LEFT", "Orbit Left", "Circle the subject"), ("ORBIT_RIGHT", "Orbit Right", "Circle the subject")],
         description="Move the camera in 3D: the still is rendered with depth (EXR) and reprojected every frame, so "
                     "near things move against far ones. Small moves only: what the still never saw can't appear")
+    keep_dof: BoolProperty(name="Keep Depth of Field", default=False,
+                           description="Keep the camera's depth of field for this 3D still. Its blur is baked "
+                                       "into the image and won't follow the camera move")
     distance: FloatProperty(name="Distance", default=8.0, min=0.0, soft_max=30.0, subtype="PERCENTAGE",
                             description="How far the camera moves, as a share of the distance to the subject (the "
                                         "surface at the centre of the picture)")
@@ -391,9 +394,9 @@ def camera_rig(scene, sh, fps, report=print):
     g, s, cam = scene.gcframer, sh.settings, sh.camera
     W, H = g.width - g.width % 2, g.height - g.height % 2
     sw, shh = still_size(scene)
-    if cam.data.dof.use_dof:
+    if s.keep_dof and cam.data.dof.use_dof:
         report(f"gcframer: shot {sh.id}: depth of field is on; it is baked into the still and will not move with "
-               "the camera (turn it off for 3D moves)")
+               "the camera")
     if scene.render.use_motion_blur:
         report(f"gcframer: shot {sh.id}: motion blur is on; turn it off for 3D stills")
     M0 = cam.matrix_world.copy()
@@ -664,11 +667,16 @@ def render_stills(context, report=print):
                     hidden = [o for o in hide if o.visible_camera]
             report(f"gcframer: still {k + 1}/{len(jobs)}: shot {sh.id}, layer {vl.name}, frame {sh.still_frame}"
                    + (f", 3D {sh.rig[0]}x{sh.rig[1]}" if sh.is3d else ""))
+            disable_dof = sh.is3d and not sh.settings.keep_dof and cd.dof.use_dof
             try:
+                if disable_dof:
+                    cd.dof.use_dof = False
                 for o in hidden:
                     o.visible_camera = False
                 bpy.ops.render.render(write_still=True)
             finally:
+                if disable_dof:
+                    cd.dof.use_dof = True
                 for o in hidden:
                     o.visible_camera = True
                 cd.lens, cd.shift_x, cd.shift_y = lens
@@ -976,10 +984,16 @@ class GCF_PT_shots(bpy.types.Panel):
         lay.template_list("GCF_UL_shots", "", scene, "timeline_markers", g, "shot_index", rows=4)
         if not 0 <= g.shot_index < len(scene.timeline_markers):
             return
-        s = scene.timeline_markers[g.shot_index].gcframer
+        marker = scene.timeline_markers[g.shot_index]
+        s = marker.gcframer
         lay.use_property_split = True
         lay.prop(s, "still_offset")
         lay.prop(s, "move3d")
+        if s.move3d != "OFF":
+            lay.prop(s, "keep_dof")
+            camera = marker.camera or scene.camera
+            if s.keep_dof and camera is not None and camera.data.dof.use_dof:
+                lay.label(text="Depth of field will be baked in", icon="ERROR")
         if s.move3d in ("DOLLY_IN", "DOLLY_OUT", "TRUCK_LEFT", "TRUCK_RIGHT", "CRANE_UP", "CRANE_DOWN"):
             lay.prop(s, "distance")
         elif s.move3d.startswith("ORBIT"):
