@@ -19,10 +19,17 @@ Options for `render` (and, where they apply, `sheet` and `bench`):
 | `--quality N` | NVENC `cq` or x264 `crf` (default 18 / 16; lower is better and bigger) |
 | `--no-gpu-encode` | With NVENC, copy frames to the host and encode through ffmpeg instead of straight from GPU memory |
 | `--video-decode cpu\|nvdec` | Decoder for video layers |
+| `--workers N` | CPU backend: worker processes rendering frames in parallel (default: half the cores, fewer if free memory is short; `1`: render in this process). See the note below |
 | `--frames A:B` / `--shots ID,ID` | Render part of the timeline. The audio follows, in sync, joined across several shots |
 | `--no-audio` | Leave out all sound |
 | `-q` | No progress output |
 | `--progress-json` | Progress as JSON lines (`{"done", "total", "fps"}`), for tools that drive gcframer |
+
+### Parallel CPU rendering and hardware
+
+With `--backend cpu`, `render` and `bench` use several worker processes, each rendering a run of frames. The frames are identical to a single-process render. Each worker holds its own copy of the stills, so memory grows with `--workers`.
+
+This keeps every core busy for the whole render, which is also when a laptop draws the most power. Use a healthy charger, cable and ports, and keep the vents clear. If a machine shuts down, sparks or overheats under load, stop and have the hardware checked before rendering again. During development, a laptop switched off with a spark from a USB port side while rendering on all cores (see [#4](https://github.com/VishalRamKN/gcframer/issues/4)). `--workers 2` keeps the load lower.
 
 ## From Python
 
