@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.7.0)
+
+**Added**
+- Parallel CPU rendering: `--workers N` on `render` and `bench` (default: half the cores, fewer if free memory is short). Worker processes render runs of frames and the encoder gets them in order, identical to a single-process render. The demo timeline's compositing goes from about 188 to 61–67 ms per frame on a 12-core laptop CPU. See the hardware note in [docs/cli.md](docs/cli.md).
+
 ## 0.6.1
 
 - The CUDA kernels are now `.cu` files in `src/gcframer/kernels/` (warp, compositing, 3D reprojection, NV12 encoding) instead of strings inside the Python modules. No change to what they compute.

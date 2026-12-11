@@ -1,6 +1,7 @@
 """gcframer command line.
 
   gcframer render TIMELINE -o out.mp4 [--backend auto|cpu|gpu] [--codec auto|nvenc|x264] [--shots ID,ID] [--frames A:B]
+                  [--workers N]
   gcframer sheet  TIMELINE -o sheet.png [--shots ...]     start / middle / end frame of every shot
   gcframer bench  TIMELINE [--frames N] [--backend ...]   compositing speed, no encoding
   gcframer check  TIMELINE                                parse and report shots, frames, missing files
@@ -10,6 +11,9 @@ On the GPU backend, render encodes with NVENC straight from GPU memory when PyNv
 (--no-gpu-encode: copy frames to the host and encode through ffmpeg instead). Video layers decode with ffmpeg
 on the CPU by default; --video-decode nvdec uses the GPU's decoder. The timeline's audio tracks are mixed by
 ffmpeg first (see audio.py) and follow the rendered shots, in sync.
+
+On the CPU backend, render and bench use several worker processes (--workers, default: half the cores, fewer if
+memory is short; 1 renders in this process).
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from .audio import prepare as prepare_audio
 from .backends import get_backend
 from .encode import Encoder, GPUEncoder, gpu_encoder_available
 from .video import probe
+from .parallel import ParallelFrames, default_workers
 from .render import Renderer, unsupported_image
 from .timeline import GroupLayer, ImageLayer, SpriteLayer, TextLayer, Timeline
 
@@ -44,6 +49,13 @@ def _frame_range(tl: Timeline, shots: str | None, frames: str | None):
             raise SystemExit(f"unknown shot ids: {', '.join(missing)}")
         return [tl.frames_of(idx[i]) for i in ids]
     return [(0, tl.frame_count)]
+
+
+def _workers(a, tl, be) -> int:
+    if be.name != "cpu":
+        return 1
+    n = getattr(a, "workers", None)
+    return default_workers(tl) if n is None else max(1, n)
 
 
 def _renderer(a, tl, be):
@@ -74,38 +86,39 @@ def _render(a, tl, be, r, ranges, audio, offset):
             print(f"gcframer: encoding from GPU memory failed ({str(e).strip().splitlines()[0]}); "
                   "using ffmpeg's encoder", flush=True)
             direct = False
+    workers = 1 if direct or r.overlay is not None else _workers(a, tl, be)
+    pf = ParallelFrames(tl, workers, video_hwaccel=r.video_hwaccel) if workers > 1 else None
     if direct:
-
-        def write(g):
-            enc.write_gpu(r.frame_gpu(g))
+        frames = (enc.write_gpu(r.frame_gpu(g)) for s, b in ranges for g in range(s, b))
     else:
         enc = Encoder(a.output, tl.width, tl.height, tl.fps, a.codec, a.quality, audio, offset, duration=dur)
-
-        def write(g):
-            enc.write(r.frame(g, copy=False))        # the writer queue (8) is shorter than the GPU's buffer ring (16)
-    print(f"gcframer {__version__}: {n} frames, {tl.width}x{tl.height}@{tl.fps}, backend {be.name}, codec {enc.codec}", flush=True)
+        # the writer queue (8) is shorter than the GPU's buffer ring (16), so copy=False is safe
+        src = pf.frames(ranges) if pf else (r.frame(g, copy=False) for s, b in ranges for g in range(s, b))
+        frames = (enc.write(f) for f in src)
+    print(f"gcframer {__version__}: {n} frames, {tl.width}x{tl.height}@{tl.fps}, backend {be.name}"
+          + (f" ({workers} workers)" if pf else "") + f", codec {enc.codec}", flush=True)
     t0, done = time.time(), 0
     try:
-        for s, b in ranges:
-            for g in range(s, b):
-                write(g)
-                done += 1
-                if a.progress_json and (done % 12 == 0 or done == n):
-                    el = time.time() - t0
-                    print(json.dumps({"done": done, "total": n, "fps": round(done / el, 2)}), flush=True)
-                elif not a.quiet and (done % 240 == 0 or done == n):
-                    el = time.time() - t0
-                    print(f"  {done}/{n}  {done / el:.1f} fps  eta {(n - done) / max(done / el, 1e-9):.0f} s", flush=True)
+        for _ in frames:
+            done += 1
+            if a.progress_json and (done % 12 == 0 or done == n):
+                el = time.time() - t0
+                print(json.dumps({"done": done, "total": n, "fps": round(done / el, 2)}), flush=True)
+            elif not a.quiet and (done % 240 == 0 or done == n):
+                el = time.time() - t0
+                print(f"  {done}/{n}  {done / el:.1f} fps  eta {(n - done) / max(done / el, 1e-9):.0f} s", flush=True)
     finally:
+        if pf:
+            pf.close()
         enc.close()
         r.close()
     el = time.time() - t0
     print(f"wrote {a.output}: {n} frames in {el:.1f} s ({n / el:.1f} fps)")
-    warn_gaps(r)
+    warn_gaps(pf.gaps if pf else r.gaps)
 
 
-def warn_gaps(r):
-    for sid, (gap, f0, f1) in r.gaps.items():
+def warn_gaps(gaps):
+    for sid, (gap, f0, f1) in gaps.items():
         print(f"warning: shot {sid!r}: the 3D move goes past the edge of the still: up to {100 * gap:.1f}% of the "
               f"frame uncovered (frames {f0}-{f1}); render the still with more overscan or make the move smaller",
               flush=True)
@@ -136,6 +149,18 @@ def cmd_bench(a):
     n = min(a.frames, tl.frame_count)
     step = max(1, tl.frame_count // n)
     fr = list(range(0, tl.frame_count, step))[:n]
+    workers = _workers(a, tl, be)
+    if workers > 1:                      # contiguous frames, as render does (chunks per worker)
+        with ParallelFrames(tl, workers, video_hwaccel=r.video_hwaccel) as pf:
+            for _ in pf.frames([(0, min(workers * pf.chunk, n))]):
+                pass                     # warm-up: worker start, asset loads
+            t0 = time.time()
+            for _ in pf.frames([(0, n)]):
+                pass
+            el = time.time() - t0
+        print(f"{be.name} ({workers} workers): {n} frames {tl.width}x{tl.height}, {el / n * 1000:.1f} ms/frame "
+              f"({n / el:.1f} fps)")
+        return
     for g in fr[:3]:
         r.frame(g)                       # warm-up: kernel compile, asset upload
     be.sync()
@@ -212,6 +237,8 @@ def main(argv=None):
         sp.add_argument("--backend", default="auto", choices=["auto", "cpu", "gpu"])
         sp.add_argument("--video-decode", default="cpu", choices=["cpu", "nvdec"],
                         help="decoder for video layers: ffmpeg on the CPU, or NVIDIA NVDEC")
+        sp.add_argument("--workers", type=int, default=None,
+                        help="CPU backend: worker processes (default: half the cores, fewer if memory is short)")
 
     sp = sub.add_parser("render", help="render to a video file")
     common(sp)

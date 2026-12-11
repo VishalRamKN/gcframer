@@ -765,3 +765,18 @@ def test_cli_lut_from_ocio(tmp_path):
     x = np.random.default_rng(3).uniform(0, 1, (32, 32, 3)).astype(np.float32) ** 2.2
     err = np.abs(lut.apply(x) - _srgb(x)).max()            # un-tone-mapped sRGB from linear Rec.709: the sRGB curve
     assert err < 2 / 255, err
+
+
+def test_parallel_frames_match_single_process(demo_timeline):
+    """Worker processes render the same frames, in order, as one Renderer does (crossing a shot boundary)."""
+    from gcframer.parallel import ParallelFrames
+    tl = demo_timeline
+    r = Renderer(tl, CPUBackend())
+    cut = tl.frames_of(1)[0]
+    ranges = [(cut - 7, cut + 6), (2, 5)]
+    want = [r.frame(g) for a, b in ranges for g in range(a, b)]
+    with ParallelFrames(tl, 3, chunk=4) as pf:
+        got = list(pf.frames(ranges))
+    assert len(got) == len(want)
+    for g, w in zip(got, want):
+        np.testing.assert_array_equal(g, w)
