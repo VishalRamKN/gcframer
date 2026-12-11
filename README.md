@@ -96,10 +96,11 @@ shots:
 | [Blender add-on](https://github.com/VishalRamKN/gcframer/blob/main/docs/blender.md) | Shots from markers and cameras, or the Video Sequence Editor's edit; the Blender workflow |
 | [How it works](https://github.com/VishalRamKN/gcframer/blob/main/docs/how-it-works.md) | The CUDA kernels, encoding from GPU memory, the sound mix; development and tests |
 | [Changelog](https://github.com/VishalRamKN/gcframer/blob/main/CHANGELOG.md) | What changed in each release |
+| [Roadmap](https://github.com/VishalRamKN/gcframer/blob/main/ROADMAP.md) | What's planned next, and the [project board](https://github.com/users/VishalRamKN/projects/2) |
 
 ## Contributing
 
-Bug reports, fixes and features are welcome. See [CONTRIBUTING.md](https://github.com/VishalRamKN/gcframer/blob/main/CONTRIBUTING.md) for setting up and running the tests, and the [Code of Conduct](https://github.com/VishalRamKN/gcframer/blob/main/CODE_OF_CONDUCT.md). Report security problems privately, as [SECURITY.md](https://github.com/VishalRamKN/gcframer/blob/main/SECURITY.md) describes.
+Bug reports, fixes and features are welcome. The [roadmap](https://github.com/VishalRamKN/gcframer/blob/main/ROADMAP.md) lists what's planned, and [good first issues](https://github.com/VishalRamKN/gcframer/labels/good%20first%20issue) are a way in. Questions and ideas go to [Discussions](https://github.com/VishalRamKN/gcframer/discussions). See [CONTRIBUTING.md](https://github.com/VishalRamKN/gcframer/blob/main/CONTRIBUTING.md) for setting up and running the tests, and the [Code of Conduct](https://github.com/VishalRamKN/gcframer/blob/main/CODE_OF_CONDUCT.md). Report security problems privately, as [SECURITY.md](https://github.com/VishalRamKN/gcframer/blob/main/SECURITY.md) describes.
 
 ## Licence
 
