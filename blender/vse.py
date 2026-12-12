@@ -115,6 +115,29 @@ def _range(strip, F0, F1):
     return [a, b]
 
 
+def external_inputs(scene):
+    """Files consumed by the edit, excluding stills that Render Stills will produce."""
+    ed = scene.sequence_editor
+    for strip in strips_all(scene):
+        a, b = _range(strip, scene.frame_start, scene.frame_end + 1)
+        if a >= b or _muted(ed, strip):
+            continue
+        if strip.type == "SOUND":
+            snd = getattr(strip, "sound", None)
+            if snd is not None and snd.packed_file is None:
+                yield strip.name, bpy.path.abspath(snd.filepath, library=snd.library)
+        elif strip.type == "MOVIE":
+            yield strip.name, _source(strip)
+        elif strip.type == "IMAGE":
+            directory = bpy.path.abspath(strip.directory)
+            for element in strip.elements:
+                yield strip.name, os.path.join(directory, element.filename)
+        elif strip.type == "TEXT":
+            font = getattr(strip, "font", None)
+            if font is not None and font.filepath and font.filepath != "<builtin>":
+                yield strip.name, bpy.path.abspath(font.filepath)
+
+
 def _order(strip):
     return tuple(m.channel for m in reversed(_parents(strip))) + (strip.channel,)
 

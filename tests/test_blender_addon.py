@@ -28,6 +28,21 @@ def test_blender_addon(tmp_path):
     assert p.returncode == 0 and "ADDON CHECK OK" in p.stdout, p.stdout[-3000:] + p.stderr[-3000:]
 
 
+@pytest.mark.skipif(not BLENDER, reason="Blender not found (set GCFRAMER_BLENDER)")
+def test_blender_stills_preflight(tmp_path):
+    """Missing inputs stop stills in both modes; valid marker inputs still render."""
+    import cv2
+    cv2.imwrite(str(tmp_path / "sample.png"), np.zeros((16, 16, 3), np.uint8))
+    cv2.imwrite(str(tmp_path / "flame_001.jpg"), np.zeros((16, 16, 3), np.uint8))
+    parent = tmp_path / "addon"
+    parent.mkdir()
+    os.symlink(os.path.join(ROOT, "blender"), parent / "gcframer_addon")
+    p = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                        os.path.join(ROOT, "tests", "blender", "preflight_check.py"), "--", str(parent), str(tmp_path)],
+                       capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0 and "PREFLIGHT CHECK OK" in p.stdout, p.stdout[-3000:] + p.stderr[-3000:]
+
+
 def _psnr(a, b):
     mse = np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)
     return 99.0 if mse == 0 else 10 * np.log10(255 ** 2 / mse)

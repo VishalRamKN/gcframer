@@ -10,12 +10,14 @@ and encoding are then done by gcframer, which runs as a separate program (pip in
 
 With Source set to Sequencer, the Video Sequence Editor's edit becomes the timeline instead (see vse.py).
 """
+import glob
 import json
 import os
 import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 
 import bpy
@@ -315,7 +317,7 @@ def effect_objects(scene):
 def _frames_glob(path):
     p = bpy.path.abspath(path)
     if os.path.isdir(p):
-        p = os.path.join(p, "*.png")
+        p = os.path.join(glob.escape(p), "*.png")
     return os.path.abspath(p)
 
 
@@ -613,10 +615,46 @@ def render_scene_strips(context, report=print):
     return len(jobs)
 
 
+def _check_still_inputs(scene):
+    """Report file problems together, before rendering any generated timeline inputs."""
+    g = scene.gcframer
+    problems = []
+    inputs = []
+    if g.audio:
+        inputs.append(("Soundtrack", bpy.path.abspath(g.audio)))
+    if g.source == "SEQUENCER":
+        inputs.extend(vse.external_inputs(scene))
+    else:
+        for obj in effect_objects(scene):
+            settings = obj.gcframer
+            if not settings.fire:
+                continue
+            if not settings.frames or not any(
+                    os.path.isfile(p) for p in glob.iglob(_frames_glob(settings.frames))):
+                problems.append(f"{obj.name}: Frames matches no files ({settings.frames or 'not set'})")
+            if settings.mask:
+                inputs.append((f"{obj.name} mask", bpy.path.abspath(settings.mask)))
+    for name, path in inputs:
+        if not os.path.isfile(path):
+            problems.append(f"{name}: file not found ({path})")
+    try:
+        out = output_dir(scene)
+        for folder in (out, os.path.join(out, "stills")):
+            os.makedirs(folder, exist_ok=True)
+            # Check actual create permission, including mounts where mode flags are misleading.
+            with tempfile.TemporaryFile(dir=folder):
+                pass
+    except (OSError, RuntimeError) as exc:
+        problems.append(f"Output folder: {exc}")
+    if problems:
+        raise RuntimeError("Check these inputs before rendering stills:\n- " + "\n- ".join(problems))
+
+
 def render_stills(context, report=print):
     """Render every shot's still, one PNG per view layer (Sequencer source: the scene strips). Returns the number."""
     scene = context.scene
     g = scene.gcframer
+    _check_still_inputs(scene)
     if g.source == "SEQUENCER":
         return render_scene_strips(context, report)
     out = output_dir(scene)
