@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Blender add-on: 3D stills temporarily disable camera depth of field by default, with a per-shot opt-out.
 - Sprite layers now accept a folder of PNG frames and report when no files match.
 - Blender: Render Stills checks source files and output permissions before rendering and reports problems together. Fire objects with no Frames set now stop rendering instead of being skipped.
 
