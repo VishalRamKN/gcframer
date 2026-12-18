@@ -17,6 +17,12 @@ The add-on in [`blender/`](https://github.com/VishalRamKN/gcframer/tree/main/ble
 | *Render Video* | Writes the timeline and runs gcframer in the background with a progress bar; Esc or the X button cancels, and the last good video is kept |
 | *Write Timeline* | Saves `timeline.json` in the output folder, to edit or render by hand |
 
+Before rendering stills, the add-on checks the output folder and any source files that the selected mode uses,
+such as a soundtrack, fire frames and their masks, or media on active Sequencer strips. A folder in Frames
+still selects PNG files; an explicit glob can match other image formats. Fire objects with Frames unset
+are reported as missing inputs. If an input is missing or the output is not writable, the add-on lists the
+problems together without rendering any stills.
+
 ## Source: Markers
 
 - **Shots are timeline markers.** A shot runs from its marker to the next one (the last to the scene's end frame) and is seen through the camera bound to its marker (Ctrl+B in the timeline), or the scene camera. Each marker carries its own camera move (push in, pull out, pan, rise, sink or custom zoom and pan), crossfade and caption, in the *Shots* list.
